@@ -1,0 +1,272 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Magic Christmas - Gesture Control</title>
+    
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/control_utils/control_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+
+    <style>
+        body { margin: 0; overflow: hidden; background-color: #000000; font-family: 'Segoe UI', sans-serif; }
+        #canvas-container { width: 100%; height: 100vh; display: block; }
+        #ui-layer { position: absolute; bottom: 30px; width: 100%; text-align: center; pointer-events: none; z-index: 100; }
+        .guide { color: rgba(255, 255, 255, 0.7); font-size: 14px; margin-bottom: 20px; text-shadow: 0 2px 4px black; background: rgba(0,0,0,0.3); display: inline-block; padding: 5px 15px; border-radius: 20px; }
+        #camera-preview { position: absolute; top: 15px; right: 15px; width: 120px; height: 90px; border: 2px solid rgba(255,215,0,0.5); transform: scaleX(-1); opacity: 0.6; border-radius: 8px; }
+        #copyright { position: absolute; bottom: 10px; right: 15px; color: rgba(255, 255, 255, 0.3); font-size: 12px; z-index: 100; font-style: italic; }
+    </style>
+</head>
+<body>
+    <div id="ui-layer">
+        <div class="guide">🎵 Chạm màn hình để bật nhạc <br> 🖐 <b>Mở tay:</b> Bay | 🫶 <b>Tim:</b> Stalker | ✊ <b>Nắm tay:</b> Cây thông | 👌 <b>OK:</b> Xem ảnh</div>
+    </div>
+    <div id="copyright">© by vandiep (Customized)</div>
+    <div id="canvas-container"></div>
+    <video class="input_video" style="display:none"></video>
+    <canvas id="camera-preview"></canvas>
+
+    <script>
+        // --- CẤU HÌNH NHẠC ---
+        // Lưu ý: Thay link .mp3 thật vào đây để nghe được nhạc
+        const MUSIC_URL = "a.mp3"; 
+        let bgMusic = new Audio(MUSIC_URL);
+        bgMusic.loop = true; 
+        bgMusic.volume = 0.7;
+
+        // --- CẤU HÌNH ẢNH ---
+        const photoFiles = [
+            'https://i.postimg.cc/ZnNBwGdp/IMG-20251216-105054.jpg',
+            'https://i.postimg.cc/L55vh6GD/IMG-20251224-192603.jpg', 
+            'https://i.postimg.cc/sDDC9YCm/Messenger-creation-4CAF6559-B434-42BC-96E1-650955812FAD.jpg',
+            'https://i.postimg.cc/pLrxxD0X/Anh-chup-man-hinh-2025-12-24-034950.png', 
+            'https://i.postimg.cc/bwwYrXvc/MERRY-CHRISTMAS.png'  
+        ];
+        const STALKER_URL = 'https://i.postimg.cc/sXTdtxpf/1766406404176.png';
+
+        const loader = new THREE.TextureLoader();
+        const textures = { 
+            gold: createCustomTexture('gold_glow'), 
+            red: createCustomTexture('red_light'), 
+            gift: createCustomTexture('gift_red') 
+        };
+
+        const CONFIG = { goldCount: 2000, redCount: 300, giftCount: 150, explodeRadius: 65, photoOrbitRadius: 25, treeHeight: 70, treeBaseRadius: 35 };
+        let scene, camera, renderer, groupGold, groupRed, groupGift, photoMeshes = [], titleMesh, starMesh, textMesh, stalkerImageMesh; 
+        let state = 'TREE', selectedIndex = 0, handX = 0.5;
+
+        function createCustomTexture(type) {
+            const canvas = document.createElement('canvas');
+            canvas.width = 128; canvas.height = 128;
+            const ctx = canvas.getContext('2d');
+            const cx = 64, cy = 64;
+            if (type === 'gold_glow') {
+                const grd = ctx.createRadialGradient(cx, cy, 0, cx, cy, 40);
+                grd.addColorStop(0, '#FFFFFF'); grd.addColorStop(0.5, '#1a9164'); grd.addColorStop(1, 'rgba(0,0,0,0)');
+                ctx.fillStyle = grd; ctx.fillRect(0,0,128,128);
+            } else if (type === 'red_light') {
+                const grd = ctx.createRadialGradient(cx, cy, 0, cx, cy, 50);
+                grd.addColorStop(0, '#ffb703'); grd.addColorStop(0.3, '#ff0044'); grd.addColorStop(1, 'rgba(0,0,0,0)');
+                ctx.fillStyle = grd; ctx.fillRect(0,0,128,128);
+            } else if (type === 'gift_red') {
+                ctx.fillStyle = '#ff227a'; ctx.fillRect(20, 20, 88, 88);
+                ctx.fillStyle = '#f5bf4c'; ctx.fillRect(54, 20, 20, 88); ctx.fillRect(20, 54, 88, 20);
+            }
+            return new THREE.CanvasTexture(canvas);
+        }
+
+        function init3D() {
+            const container = document.getElementById('canvas-container');
+            scene = new THREE.Scene();
+            scene.fog = new THREE.FogExp2(0x000000, 0.002);
+            camera = new THREE.PerspectiveCamera(60, window.innerWidth/window.innerHeight, 0.1, 1000);
+            camera.position.z = 100;
+            renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false });
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+            container.appendChild(renderer.domElement);
+
+            groupGold = createParticleSystem('gold', CONFIG.goldCount, 2.0);
+            groupRed = createParticleSystem('red', CONFIG.redCount, 3.5); 
+            groupGift = createParticleSystem('gift', CONFIG.giftCount, 3.0); 
+
+            createPhotos(); 
+            createDecorations(); 
+            animate();
+        }
+
+        function createParticleSystem(type, count, size) {
+            const pPositions = [], pExplodeTargets = [], pTreeTargets = [], pHeartTargets = [], sizes = [], phases = []; 
+            for(let i=0; i<count; i++) {
+                const h = Math.random() * CONFIG.treeHeight; 
+                const y = h - CONFIG.treeHeight / 2;
+                const r = (1 - (h / CONFIG.treeHeight)) * CONFIG.treeBaseRadius * ((type === 'gold') ? Math.sqrt(Math.random()) : 0.9 + Math.random()*0.1); 
+                const theta = Math.random() * Math.PI * 2;
+                pTreeTargets.push(r * Math.cos(theta), y, r * Math.sin(theta));
+                const u = Math.random(), v = Math.random(), phi = Math.acos(2 * v - 1), lam = 2 * Math.PI * u;
+                const rad = CONFIG.explodeRadius * Math.cbrt(Math.random()) * ((type === 'gift') ? 1.2 : 1.0);
+                pExplodeTargets.push(rad * Math.sin(phi) * Math.cos(lam), rad * Math.sin(phi) * Math.sin(lam), rad * Math.cos(phi));
+                const tHeart = Math.random() * Math.PI * 2;
+                let hx = 16 * Math.pow(Math.sin(tHeart), 3), hy = 13 * Math.cos(tHeart) - 5 * Math.cos(2*tHeart) - 2 * Math.cos(3*tHeart) - Math.cos(4*tHeart);
+                const rFill = Math.pow(Math.random(), 0.3); hx *= rFill; hy *= rFill;
+                pHeartTargets.push(hx * 2.2, hy * 2.2 + 5, (Math.random() - 0.5) * 8 * rFill); 
+                pPositions.push(pTreeTargets[i*3], pTreeTargets[i*3+1], pTreeTargets[i*3+2]);
+                sizes.push(size); phases.push(Math.random() * Math.PI * 2);
+            }
+            const geo = new THREE.BufferGeometry();
+            geo.setAttribute('position', new THREE.Float32BufferAttribute(pPositions, 3));
+            geo.setAttribute('size', new THREE.Float32BufferAttribute(sizes, 1));
+            const colors = new Float32Array(count * 3);
+            const baseColor = new THREE.Color();
+            if(type === 'gold') baseColor.setHex(0xFFD700); else if(type === 'red') baseColor.setHex(0xFF0000); else baseColor.setHex(0xFFFFFF);
+            for(let i=0; i<count; i++) { colors[i*3] = baseColor.r; colors[i*3+1] = baseColor.g; colors[i*3+2] = baseColor.b; }
+            geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+            geo.userData = { tree: pTreeTargets, explode: pExplodeTargets, heart: pHeartTargets, phases: phases, baseColor: baseColor, baseSize: size };
+            const mat = new THREE.PointsMaterial({ size: size, map: textures[type], transparent: true, opacity: 1.0, vertexColors: true, blending: (type === 'gift') ? THREE.NormalBlending : THREE.AdditiveBlending, depthWrite: false, sizeAttenuation: true });
+            const points = new THREE.Points(geo, mat); scene.add(points); return points;
+        }
+
+        function createPhotos() {
+            const MAX_SIZE = 9; 
+            photoFiles.forEach((url, i) => {
+                loader.load(url, (texture) => {
+                    const img = texture.image; const aspect = img.width / img.height;
+                    let w, h; if (aspect > 1) { w = MAX_SIZE; h = MAX_SIZE / aspect; } else { h = MAX_SIZE; w = MAX_SIZE * aspect; }
+                    const geo = new THREE.PlaneGeometry(w, h); const mat = new THREE.MeshBasicMaterial({ map: texture, side: THREE.DoubleSide });
+                    const mesh = new THREE.Mesh(geo, mat);
+                    const borderGeo = new THREE.PlaneGeometry(w + 0.6, h + 0.6); const borderMat = new THREE.MeshBasicMaterial({ color: 0xFFD700 });
+                    const border = new THREE.Mesh(borderGeo, borderMat); border.position.z = -0.05; mesh.add(border);
+                    mesh.visible = false; mesh.scale.set(0,0,0); scene.add(mesh); photoMeshes[i] = mesh;
+                });
+            });
+        }
+
+        function createDecorations() {
+            const canvas = document.createElement('canvas'); canvas.width = 1024; canvas.height = 256;
+            const ctx = canvas.getContext('2d'); ctx.font = 'bold italic 90px "Brush Script MT", cursive';
+            ctx.fillStyle = '#FFD700'; ctx.textAlign = 'center'; ctx.shadowColor = "#FF0000"; ctx.shadowBlur = 40; ctx.fillText("MERRY CHRISTMAS", 512, 130);
+            titleMesh = new THREE.Mesh(new THREE.PlaneGeometry(60, 15), new THREE.MeshBasicMaterial({ map: new THREE.CanvasTexture(canvas), transparent: true, blending: THREE.AdditiveBlending }));
+            titleMesh.position.set(0, 50, 0); scene.add(titleMesh);
+
+            const starCanvas = document.createElement('canvas'); starCanvas.width = 128; starCanvas.height = 128;
+            const sCtx = starCanvas.getContext('2d'); sCtx.fillStyle = "#FFFF00"; sCtx.beginPath(); const cx=64, cy=64, outer=50, inner=20;
+            for(let i=0; i<5; i++){ sCtx.lineTo(cx + Math.cos((18+i*72)/180*Math.PI)*outer, cy - Math.sin((18+i*72)/180*Math.PI)*outer); sCtx.lineTo(cx + Math.cos((54+i*72)/180*Math.PI)*inner, cy - Math.sin((54+i*72)/180*Math.PI)*inner); }
+            sCtx.closePath(); sCtx.fill();
+            starMesh = new THREE.Mesh(new THREE.PlaneGeometry(12, 12), new THREE.MeshBasicMaterial({ map: new THREE.CanvasTexture(starCanvas), transparent: true, blending: THREE.AdditiveBlending }));
+            starMesh.position.set(0, 37, 0); scene.add(starMesh);
+
+            const tCanvas = document.createElement('canvas'); tCanvas.width = 1024; tCanvas.height = 600; 
+            const tCtx = tCanvas.getContext('2d'); tCtx.textAlign = 'center';
+            tCtx.fillStyle = '#ff0000'; tCtx.shadowColor = "rgba(0,0,0,0.8)"; tCtx.shadowBlur = 15;
+            tCtx.font = 'bold 80px "Segoe UI", sans-serif'; tCtx.fillText("I'm stalking you.", 512, 100);
+            tCtx.font = 'bold 50px "Segoe UI", sans-serif'; tCtx.fillText("I'll come and take your heart", 512, 200); tCtx.fillText("while you 're asleep", 512, 270);
+            textMesh = new THREE.Mesh(new THREE.PlaneGeometry(75, 45), new THREE.MeshBasicMaterial({ map: new THREE.CanvasTexture(tCanvas), transparent: true }));
+            textMesh.position.set(0, 15, 20); textMesh.visible = false; scene.add(textMesh);
+
+            loader.load(STALKER_URL, (tex) => {
+                stalkerImageMesh = new THREE.Mesh(new THREE.PlaneGeometry(30, 30), new THREE.MeshBasicMaterial({ map: tex, transparent: true, side: THREE.DoubleSide }));
+                stalkerImageMesh.position.set(0, -10, 20); stalkerImageMesh.visible = false; scene.add(stalkerImageMesh);
+            });
+        }
+
+        function updateParticleGroup(group, type, targetState, speed, handRotY, time) {
+            const pos = group.geometry.attributes.position.array, sz = group.geometry.attributes.size.array, col = group.geometry.attributes.color.array;
+            const userData = group.geometry.userData, targetKey = (targetState === 'TREE') ? 'tree' : (targetState === 'HEART' ? 'heart' : 'explode');
+            const targets = userData[(targetState === 'PHOTO') ? 'explode' : targetKey];
+            for(let i=0; i<pos.length; i++) pos[i] += (targets[i] - pos[i]) * speed;
+            group.geometry.attributes.position.needsUpdate = true;
+            const count = pos.length / 3;
+            if (targetState === 'TREE') {
+                group.rotation.y += 0.003;
+                for(let i=0; i<count; i++) {
+                    sz[i] = userData.baseSize; let br = (type === 'red') ? 0.5 + 0.5 * Math.sin(time * 3 + userData.phases[i]) : 0.8 + 0.4 * Math.sin(time * 10 + userData.phases[i]);
+                    col[i*3] = userData.baseColor.r * br; col[i*3+1] = userData.baseColor.g * br; col[i*3+2] = userData.baseColor.b * br;
+                }
+            } else if (targetState === 'HEART') {
+                group.rotation.y = 0; const beat = 1 + Math.abs(Math.sin(time * 3)) * 0.15; group.scale.set(beat, beat, beat);
+                for(let i=0; i<count; i++) { col[i*3] = userData.baseColor.r; col[i*3+1] = userData.baseColor.g; col[i*3+2] = userData.baseColor.b; sz[i] = (i % 3 === 0) ? userData.baseSize : 0; }
+            } else {
+                group.scale.set(1,1,1); group.rotation.y += (handRotY - group.rotation.y) * 0.1;
+                for(let i=0; i<count; i++) { sz[i] = userData.baseSize; let br = 0.8 + 0.5 * Math.sin(time * 12 + userData.phases[i]); col[i*3] = userData.baseColor.r * br; col[i*3+1] = userData.baseColor.g * br; col[i*3+2] = userData.baseColor.b * br; }
+            }
+            group.geometry.attributes.color.needsUpdate = true; group.geometry.attributes.size.needsUpdate = true;
+        }
+
+        function animate() {
+            requestAnimationFrame(animate); 
+            const time = Date.now() * 0.001, speed = 0.08, handRotY = (handX - 0.5) * 4.0;
+            updateParticleGroup(groupGold, 'gold', state, speed, handRotY, time); 
+            updateParticleGroup(groupRed, 'red', state, speed, handRotY, time); 
+            updateParticleGroup(groupGift, 'gift', state, speed, handRotY, time);
+
+            if (state === 'TREE') {
+                titleMesh.visible = true; starMesh.visible = true; textMesh.visible = false; if(stalkerImageMesh) stalkerImageMesh.visible = false;
+                starMesh.rotation.z -= 0.02; photoMeshes.forEach(m => { if(m) { m.scale.lerp(new THREE.Vector3(0,0,0), 0.1); m.visible = false; }});
+            } else if (state === 'HEART') {
+                titleMesh.visible = false; starMesh.visible = false; textMesh.visible = true; if(stalkerImageMesh) stalkerImageMesh.visible = true;
+                photoMeshes.forEach(m => { if(m) m.visible = false; }); 
+                const s = 1 + Math.abs(Math.sin(time*3))*0.15; 
+                textMesh.scale.set(s,s,1); if(stalkerImageMesh) stalkerImageMesh.scale.set(s,s,1);
+                textMesh.lookAt(camera.position); if(stalkerImageMesh) stalkerImageMesh.lookAt(camera.position);
+            } else if (state === 'EXPLODE') {
+                titleMesh.visible = false; starMesh.visible = false; textMesh.visible = false; if(stalkerImageMesh) stalkerImageMesh.visible = false;
+                const baseAngle = groupGold.rotation.y, angleStep = (Math.PI * 2) / 5; let maxZ = -999;
+                photoMeshes.forEach((mesh, i) => {
+                    if(!mesh) return; mesh.visible = true; const angle = baseAngle + i * angleStep; const x = Math.sin(angle) * 35, z = Math.cos(angle) * 35;
+                    mesh.position.lerp(new THREE.Vector3(x, Math.sin(time + i) * 5, z), 0.1); mesh.lookAt(camera.position);
+                    if (z > maxZ) { maxZ = z; selectedIndex = i; }
+                    let ds = (z > 5) ? 1.0 + (z/35)*0.8 : 0.6; mesh.scale.lerp(new THREE.Vector3(ds, ds, ds), 0.1);
+                });
+            } else if (state === 'PHOTO') {
+                textMesh.visible = false; if(stalkerImageMesh) stalkerImageMesh.visible = false;
+                photoMeshes.forEach((mesh, i) => { 
+                    if(!mesh) return;
+                    if (i === selectedIndex) { 
+                        mesh.visible = true; mesh.position.lerp(new THREE.Vector3(0, 0, 60), 0.1); 
+                        mesh.scale.lerp(new THREE.Vector3(3.0, 3.0, 3.0), 0.1); mesh.lookAt(camera.position); 
+                    } else mesh.scale.lerp(new THREE.Vector3(0,0,0), 0.1); 
+                });
+            }
+            renderer.render(scene, camera);
+        }
+
+        function startSystem() {
+            // Tự động phát nhạc khi có tương tác đầu tiên (Click/Chạm/Nút bấm)
+            const playMusic = () => {
+                bgMusic.play().then(() => {
+                    ['click', 'touchstart', 'keydown'].forEach(e => document.removeEventListener(e, playMusic));
+                }).catch(e => console.log("Cần tương tác để phát nhạc"));
+            };
+            ['click', 'touchstart', 'keydown'].forEach(e => document.addEventListener(e, playMusic));
+
+            init3D();
+            const video = document.getElementsByClassName('input_video')[0], canvas = document.getElementById('camera-preview'), ctx = canvas.getContext('2d');
+            const hands = new Hands({locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`});
+            hands.setOptions({ maxNumHands: 2, modelComplexity: 1, minDetectionConfidence: 0.6, minTrackingConfidence: 0.6 });
+            hands.onResults(results => {
+                ctx.clearRect(0,0,120,90); ctx.drawImage(results.image, 0, 0, 120, 90);
+                if (results.multiHandLandmarks.length === 2) {
+                    const h1 = results.multiHandLandmarks[0], h2 = results.multiHandLandmarks[1];
+                    if (Math.hypot(h1[8].x - h2[8].x, h1[8].y - h2[8].y) < 0.1 && Math.hypot(h1[4].x - h2[4].x, h1[4].y - h2[4].y) < 0.1) { state = 'HEART'; return; }
+                }
+                if(results.multiHandLandmarks.length > 0) {
+                    const lm = results.multiHandLandmarks[0]; handX = lm[9].x; 
+                    let tips = [8, 12, 16, 20], joints = [5, 9, 13, 17], isFist = true;
+                    for(let i=0; i<tips.length; i++) { if(lm[tips[i]].y < lm[joints[i]].y) { isFist = false; break; } }
+                    let isOk = Math.hypot(lm[4].x - lm[8].x, lm[4].y - lm[8].y) < 0.05;
+                    if (isFist) state = 'TREE'; else if (isOk) state = 'PHOTO'; else state = 'EXPLODE';
+                } else { state = 'TREE'; }
+            });
+            new Camera(video, { onFrame: async () => await hands.send({image: video}), width: 640, height: 480 }).start();
+        }
+
+        window.addEventListener('resize', () => { 
+            camera.aspect = window.innerWidth/window.innerHeight; camera.updateProjectionMatrix(); 
+            renderer.setSize(window.innerWidth, window.innerHeight); 
+        });
+        window.onload = startSystem;
+    </script>
+</body>
+</html>
